@@ -3,6 +3,7 @@
 const $ = s => document.querySelector(s);
 const enc = new TextEncoder(), dec = new TextDecoder();
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WKEY = 'my_arabic_wallet_transactions_v1';
 const BASE = new URL('./', location.href).href;
 const S = { docs: [], folders: [], sessions: [] };
 let KEY = null, db = null, view = { n: 'home' }, hiddenAt = 0;
@@ -450,16 +451,18 @@ function bundleSheet() {
 /* ---------- backup / PIN ---------- */
 async function exportBackup() {
   const pin = prompt('اكتب الرقم السري للتأكيد'); if (!pin) return; const a = (await getMeta('auth')).v;
-  try { const k = await deriveKey(pin, a.salt); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.iv }, k, a.ct); } catch (e) { return toast('الرقم السري غلط'); }
+  let kk; try { kk = await deriveKey(pin, a.salt); await crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.iv }, kk, a.ct); } catch (e) { return toast('الرقم السري غلط'); }
   toast('جاري التجهيز…', 8000); const recs = await idb('recs', 'readonly', s => s.getAll()); const bl = await idb('blobs', 'readonly', s => s.getAll());
   const j = r => JSON.stringify({ id: r.id, kind: r.kind, iv: b64(r.iv), ct: b64(new Uint8Array(r.ct)) });
   const parts = ['{"v":1,"auth":' + JSON.stringify({ salt: b64(a.salt), iv: b64(a.iv), ct: b64(new Uint8Array(a.ct)) }) + ',"recs":[' + recs.map(j).join(',') + '],"blobs":['];
-  bl.forEach((r, i) => parts.push((i ? ',' : '') + j(r))); parts.push(']}');
+  bl.forEach((r, i) => parts.push((i ? ',' : '') + j(r)));
+  let wpart = ''; try { const w = localStorage.getItem(WKEY); if (w) { const we = await encBuf(enc.encode(w), kk); wpart = ',"wallet":' + JSON.stringify({ iv: b64(we.iv), ct: b64(new Uint8Array(we.ct)) }); } } catch (e) { }
+  parts.push(']' + wpart + '}');
   const blob = new Blob(parts, { type: 'application/octet-stream' }); const fn = 'awraq-backup-' + ymd(new Date()) + '.awraq';
   await setMeta('lastBackup', { v: Date.now() });
   const f = new File([blob], fn, { type: 'application/octet-stream' });
   if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
-  download(blob, fn); toast('اتنزلت النسخة. النسخة مشفرة بنفس الرقم السري.');
+  download(blob, fn); toast('اتنزلت النسخة في التنزيلات. ارفعها على Google Drive. النسخة مشفرة بالرقم السري.', 6000);
 }
 function importBackup() {
   const i = document.createElement('input'); i.type = 'file'; i.onchange = async () => {
@@ -468,10 +471,12 @@ function importBackup() {
     const a = { salt: unb64(o.auth.salt), iv: unb64(o.auth.iv), ct: unb64(o.auth.ct) }; let k;
     try { k = await deriveKey(pin, a.salt); if (dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: a.iv }, k, a.ct)) !== 'awraq-ok') throw 0; } catch (e) { return toast('الرقم السري غلط'); }
     if (!confirm('الاستيراد هيستبدل كل الأوراق الحالية بالنسخة (' + o.recs.filter(r => r.kind === 'd').length + ' ورقة). تكمل؟')) return;
+    let wal = null; if (o.wallet) { try { wal = dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.wallet.iv) }, k, unb64(o.wallet.ct))); const n = JSON.parse(wal).length; if (!confirm('النسخة فيها بيانات تطبيق "محفظتي" (' + n + ' عملية). تستبدل بيانات محفظتي الحالية بيها؟\n(الحالية بتتحفظ احتياطي جوه الموبايل قبل الاستبدال)')) wal = null; } catch (e) { wal = null; } }
     toast('جاري الاستيراد…', 20000);
     for (const st of ['recs', 'blobs', 'rem']) await idb(st, 'readwrite', s => s.clear());
     for (const r of o.recs) await idb('recs', 'readwrite', s => s.put({ id: r.id, kind: r.kind, iv: unb64(r.iv), ct: unb64(r.ct).buffer }));
     for (const r of o.blobs) await idb('blobs', 'readwrite', s => s.put({ id: r.id, iv: unb64(r.iv), ct: unb64(r.ct).buffer }));
+    if (wal) { try { const cur = localStorage.getItem(WKEY); if (cur) localStorage.setItem(WKEY + '_before_restore', cur); localStorage.setItem(WKEY, wal); } catch (e) { } }
     await setMeta('auth', { salt: a.salt, iv: a.iv, ct: a.ct.buffer }); KEY = k; await loadAll(); await syncReminders(); view = { n: 'home' }; render(); toast('تم الاستيراد. الرقم السري بقى بتاع النسخة.', 5000); kickOCR();
   }; i.click();
 }
@@ -491,7 +496,8 @@ async function changePin() {
 function vMore(m) {
   const notif = 'Notification' in window ? Notification.permission : 'unsupported';
   m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
-  <h3>النسخ الاحتياطي</h3><button class="btn sec block" data-a="backup">💾 نسخة احتياطية مشفرة (تصدير)</button><button class="btn sec block" data-a="import">📥 استيراد نسخة</button>
+  <h3>النسخ الاحتياطي</h3><button class="btn sec block" data-a="backup">💾 نسخة احتياطية (مكتبي + محفظتي) ← Google Drive</button><button class="btn sec block" data-a="import">📥 استرجاع من نسخة احتياطية</button>
+  <p class="muted">اضغط النسخة الاحتياطية واختار <b>Drive</b> من قايمة المشاركة (واختار حساب ahmedadel188166@gmail.com). الاسترجاع: اضغط 'استرجاع' واختار الملف من Drive. النسخة مشفرة بالرقم السري، وبتشمل بيانات محفظتي لو موجودة.</p>
   <h3>الأمان</h3><button class="btn sec block" data-a="lock">🔒 قفل التطبيق الآن</button><button class="btn sec block" data-a="pin">🔑 تغيير الرقم السري</button>
   <p class="muted">التطبيق بيقفل لوحده بعد ٣٠ ثانية من خروجك منه.</p>
   <h3>التنبيهات</h3><button class="btn sec block" data-a="notif">🔔 تفعيل الإشعارات (الحالة: ${notif === 'granted' ? 'مفعّلة' : notif === 'denied' ? 'مرفوضة' : notif === 'unsupported' ? 'غير مدعومة' : 'غير مفعّلة'})</button>
