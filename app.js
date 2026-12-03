@@ -277,10 +277,104 @@ async function bulkImport(files, fid) {
 }
 function pickBulk(d) { const fid = d && d.id; const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = 'image/*'; i.onchange = () => { if (i.files && i.files.length) bulkImport(i.files, fid); }; i.click(); }
 
+/* ---------- export (decrypt only at export time) ---------- */
+const CRCT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u => { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRCT[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function makeZip(files) {
+  const parts = [], cen = []; let off = 0;
+  const u16 = n => [n & 255, (n >> 8) & 255], u32 = n => [n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255];
+  for (const f of files) {
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    parts.push(new Uint8Array([0x50, 0x4b, 3, 4, 20, 0, 0, 8, 0, 0, 0, 0, 0x21, 0, ...u32(crc), ...u32(sz), ...u32(sz), ...u16(nm.length), 0, 0]), nm, f.data);
+    cen.push(new Uint8Array([0x50, 0x4b, 1, 2, 20, 0, 20, 0, 0, 8, 0, 0, 0, 0, 0x21, 0, ...u32(crc), ...u32(sz), ...u32(sz), ...u16(nm.length), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...u32(off)]), nm);
+    off += 30 + nm.length + sz;
+  }
+  const cs = cen.reduce((a, b) => a + b.length, 0);
+  return new Blob([...parts, ...cen, new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, ...u16(files.length), ...u16(files.length), ...u32(cs), ...u32(off), 0, 0])], { type: 'application/zip' });
+}
+const safeName = s => (s || 'ورقة').replace(/[\\/:*?"<>|\n\r]/g, '_').trim().slice(0, 60) || 'ورقة';
+function exportSheet(docs, title) {
+  const sh = sheet(`<h2>📤 ${esc(title)}</h2><label>الشكل</label><select id="x1"><option value="img">الصور الأصلية (JPG)</option><option value="pdf">ملف PDF واحد</option></select>
+  <div id="xl" style="max-height:34vh;overflow:auto;margin:8px 0">${docs.map(d => `<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" style="width:auto" value="${d.id}" checked><span>${esc(d.title)} <small class="muted">(${d.pages.length} صفحة)</small></span></label>`).join('')}</div>
+  <div class="row"><button class="btn sec" id="xall">تحديد الكل</button><button class="btn sec" id="xnone">إلغاء التحديد</button></div>
+  <button class="btn block" id="x-share">📤 مشاركة / حفظ (قايمة أندرويد)</button><button class="btn sec block" id="x-dl">⬇️ تنزيل على الموبايل</button><div id="xs" class="muted"></div>
+  <p class="muted">الملفات بتتفك تشفيرها لحظة التصدير بس، وبعد ما تخرج من التطبيق بتبقى ملفات عادية غير محمية. اختار مكان آمن.</p><button class="btn sec block" data-a="close">إغلاق</button>`);
+  const q = i => sh.querySelector(i);
+  q('#xall').onclick = () => sh.querySelectorAll('#xl input').forEach(i => i.checked = true); q('#xnone').onclick = () => sh.querySelectorAll('#xl input').forEach(i => i.checked = false);
+  const build = async () => {
+    const ds = [...sh.querySelectorAll('#xl input:checked')].map(i => S.docs.find(d => d.id === i.value)).filter(Boolean); if (!ds.length) { toast('اختار ورقة'); return null; }
+    const out = [];
+    if (q('#x1').value === 'pdf') { q('#xs').textContent = 'جاري تجهيز الـ PDF…'; const b = await makePDF(ds); out.push({ name: safeName(ds.length === 1 ? ds[0].title : title) + '.pdf', blob: b, type: 'application/pdf' }); }
+    else { const used = {}; let k = 0; for (const d of ds) for (let i = 0; i < d.pages.length; i++) { q('#xs').textContent = 'جاري التجهيز ' + (++k); const b = await getBlob(d.pages[i].bid); if (!b) continue; let n = safeName(d.title) + (d.pages.length > 1 ? '_' + (i + 1) : ''); used[n] = (used[n] || 0) + 1; if (used[n] > 1) n += '_' + used[n]; out.push({ name: n + '.jpg', blob: new Blob([b], { type: 'image/jpeg' }), type: 'image/jpeg' }); } }
+    q('#xs').textContent = ''; return out.length ? out : null;
+  };
+  const dl = async out => {
+    if (out.length === 1) { download(out[0].blob, out[0].name); return toast('اتنزل في التنزيلات'); }
+    const fs = []; for (const o of out) fs.push({ name: o.name, data: new Uint8Array(await o.blob.arrayBuffer()) });
+    download(makeZip(fs), safeName(title) + '.zip'); toast('اتنزل ملف ZIP في التنزيلات');
+  };
+  q('#x-share').onclick = async () => {
+    try {
+      const out = await build(); if (!out) return; const files = out.map(o => new File([o.blob], o.name, { type: o.type }));
+      if (navigator.canShare && navigator.canShare({ files })) { try { await navigator.share({ files, title: safeName(title) }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+      await dl(out); toast('المشاركة مش متاحة هنا، اتنزلت بدل كده');
+    } catch (e) { console.warn(e); q('#xs').textContent = ''; toast('تعذر التصدير'); }
+  };
+  q('#x-dl').onclick = async () => { try { const out = await build(); if (out) await dl(out); } catch (e) { console.warn(e); q('#xs').textContent = ''; toast('تعذر التصدير'); } };
+}
+
+/* ---------- re-sort stored papers ---------- */
+const lastResort = () => { try { return JSON.parse(localStorage.getItem('mk_lastresort') || 'null'); } catch (e) { return null; } };
+function resortSheet() {
+  const last = lastResort();
+  const sh = sheet(`<h2>🔄 إعادة ترتيب الأوراق</h2><p class="muted">بيقرا الأوراق المحفوظة تاني ويحط كل ورقة في مجلدها (بطاقات، محاضر وجلسات، توكيلات، أحكام). اللي مش واضح بيفضل زي ما هو. أول مرة ممكن تاخد وقت لو الأوراق كتير، سيب التطبيق مفتوح.</p>
+  <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="rs" value="u" checked style="width:auto"> الأوراق اللي ما رتبتهاش بإيدي بس</label>
+  <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="rs" value="a" style="width:auto"> كل الأوراق (حتى اللي حطيتها بإيدي في مجلد)</label>
+  <button class="btn block" id="rs-go">ابدأ</button><div id="rsp" class="muted" style="margin-top:8px"></div>
+  ${last && last.moves && last.moves.length ? `<button class="btn sec block" id="rs-undo">↩️ تراجع عن آخر ترتيب (${last.moves.length} ورقة)</button>` : ''}<button class="btn sec block" data-a="close">إغلاق</button>`);
+  const q = i => sh.querySelector(i);
+  if (q('#rs-undo')) q('#rs-undo').onclick = async () => {
+    const l = lastResort(); let n = 0; for (const m of l.moves) { const d = S.docs.find(x => x.id === m.id); if (!d) continue; d.folder = m.from; d.manual = m.fm; d.auto = m.fa; await saveRec('d', d); n++; }
+    localStorage.removeItem('mk_lastresort'); render(); q('#rsp').textContent = 'رجّعت ' + n + ' ورقة مكانها'; q('#rs-undo').remove();
+  };
+  q('#rs-go').onclick = async () => {
+    const all = sh.querySelector('input[name=rs]:checked').value === 'a'; q('#rs-go').disabled = true;
+    for (let i = 0; i < 200 && OCR.busy; i++) await new Promise(r => setTimeout(r, 300));
+    OCR.busy = true; const moves = []; let fail = 0, ocrN = 0;
+    const ds = S.docs.filter(d => all || !d.manual); const total = ds.length;
+    try {
+      for (let i = 0; i < ds.length; i++) {
+        const d = ds[i]; q('#rsp').textContent = 'جاري الترتيب ' + (i + 1) + ' من ' + total + (fail ? ' • تعذر ' + fail : '');
+        try {
+          if (!d.ocrDone || !d.ocr) { let t = ''; for (const p of d.pages) { const b = await getBlob(p.bid); if (b) t += '\n' + await ocrBuf(b); } d.ocr = t.trim(); d.ocrDone = true; d.ocrFail = 0; ocrN++; await saveRec('d', d); }
+          const f = classify(d.ocr + ' ' + (d.title || ''), d.card);
+          if (f !== 'f_oth' && f !== d.folder) { moves.push({ id: d.id, from: d.folder, fm: !!d.manual, fa: !!d.auto, to: f }); d.folder = f; d.auto = true; d.manual = false; await saveRec('d', d); }
+        } catch (e) { console.warn('resort', e); fail++; OCR.worker = null; }
+        await new Promise(r => setTimeout(r, 20));
+      }
+    } finally { OCR.busy = false; ocrStatus(); }
+    if (moves.length) localStorage.setItem('mk_lastresort', JSON.stringify({ at: Date.now(), moves }));
+    const by = {}; moves.forEach(m => by[m.to] = (by[m.to] || 0) + 1);
+    q('#rsp').innerHTML = `<b>خلص.</b> فُحصت ${total} ورقة، اتنقل ${moves.length}${ocrN ? '، اتقرا نصها ' + ocrN : ''}${fail ? '، تعذر ' + fail : ''}.<br>${Object.keys(by).map(k => esc(folderName(k)) + ': ' + by[k]).join('<br>')}${total - moves.length - fail ? '<br>فضلت زي ما هي (مش واضحة أو في مكانها الصح): ' + (total - moves.length - fail) : ''}`;
+    render(); kickOCR();
+    if (moves.length && !q('#rs-undo')) { const b = document.createElement('button'); b.className = 'btn sec block'; b.textContent = '↩️ تراجع عن الترتيب ده'; b.onclick = () => { closeSheet(b); resortSheet(); setTimeout(() => document.querySelector('#rs-undo') && document.querySelector('#rs-undo').click(), 50); }; q('#rsp').after(b); }
+  };
+}
+
+/* ---------- move papers between folders ---------- */
+function movePicker(ids, after) {
+  const ds = ids.map(i => S.docs.find(d => d.id === i)).filter(Boolean); if (!ds.length) return toast('اختار ورقة');
+  const sh = sheet(`<h2>📂 نقل ${ds.length} ${ds.length === 1 ? 'ورقة' : 'ورقة'} إلى…</h2><div id="mvl">${S.folders.map(f => `<button class="btn sec block" data-fid="${f.id}">${f.icon || '👤'} ${esc(f.name)}</button>`).join('')}</div><button class="btn block" id="mv-new">➕ مجلد جديد (وانقل ليه)</button><button class="btn sec block" data-a="close">إلغاء</button>`);
+  const go = async fid => { for (const d of ds) { d.folder = fid; d.manual = true; d.auto = false; await saveRec('d', d); } closeSheet(sh.firstChild); if (after) after(); render(); toast('اتنقلت ' + ds.length + ' ورقة إلى «' + folderName(fid) + '»'); };
+  sh.querySelectorAll('[data-fid]').forEach(b => b.onclick = () => go(b.dataset.fid));
+  sh.querySelector('#mv-new').onclick = async () => { const n = prompt('اسم المجلد الجديد (مثلاً اسم العميل)'); if (!n || !n.trim()) return; const f = { id: uid('f_'), name: n.trim(), icon: '👤' }; S.folders.push(f); await saveRec('f', f); go(f.id); };
+}
+const selCard = d => `<button class="card doc" data-a="seltog" data-id="${d.id}" style="${view.sel.has(d.id) ? 'outline:3px solid #0f3d3e;background:#dff0ec' : ''}"><img src="${d.thumb}" alt=""><div>${view.sel.has(d.id) ? '✅' : '⬜'} ${esc(d.title)}<small>${esc(d.client || folderName(d.folder))}</small></div></button>`;
+
 /* ---------- views ---------- */
 function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === (view.n === 'folder' ? 'home' : view.n)));
-  $('#fab').style.display = ['home', 'folder'].includes(view.n) ? '' : 'none';
+  $('#fab').style.display = ['home', 'folder'].includes(view.n) && !view.sel ? '' : 'none';
   const m = $('#main'); $('#ttl').textContent = 'مكتبي';
   ({ home: vHome, folder: vFolder, search: vSearch, agenda: vAgenda, more: vMore }[view.n] || vHome)(m);
   ocrStatus();
@@ -298,15 +392,15 @@ function vHome(m) {
   const order = [...S.folders.filter(f => f.builtin), ...S.folders.filter(f => !f.builtin)];
   m.innerHTML = `<div id="bb"></div>${upcomingBanner()}<div class="grid">${order.map(f => `<button class="card fold" data-a="folder" data-id="${f.id}"><span style="font-size:26px">${f.icon || '👤'}</span><b>${esc(f.name)}</b><small>${cnt(f.id)} ورقة</small></button>`).join('')}
   <button class="card fold" data-a="newfolder" style="background:#e1ecea"><span style="font-size:26px">➕</span><b>مجلد جديد</b><small>باسم عميل أو نوع</small></button></div>
-  <button class="btn sec block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><h3>آخر الأوراق</h3>${S.docs.length ? `<div class="grid">${S.docs.slice(0, 8).map(docCard).join('')}</div>` : '<p class="muted">لسه مفيش أوراق. اضغط 📷 لتصوير أول ورقة.</p>'}`;
+  <button class="btn sec block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn sec block" data-a="resort">🔄 إعادة ترتيب الأوراق المحفوظة</button><h3>آخر الأوراق</h3>${S.docs.length ? `<div class="grid">${S.docs.slice(0, 8).map(docCard).join('')}</div>` : '<p class="muted">لسه مفيش أوراق. اضغط 📷 لتصوير أول ورقة.</p>'}`;
   backupBanner();
 }
 const docCard = d => `<button class="card doc" data-a="doc" data-id="${d.id}"><img src="${d.thumb}" alt=""><div>${esc(d.title)}${d.auto ? ' <span class="badge">تلقائي</span>' : ''}<small>${esc(d.client || folderName(d.folder))}${d.caseNo ? ' • ' + esc(d.caseNo) : ''}</small></div></button>`;
 function vFolder(m) {
   const f = S.folders.find(x => x.id === view.id); if (!f) { view = { n: 'home' }; return render(); }
   const ds = S.docs.filter(d => d.folder === f.id);
-  m.innerHTML = `<div class="row"><button class="btn sec" data-a="nav" data-v="home">← رجوع</button><h3 style="margin:0;flex:1">${esc(f.name)}</h3><button class="btn" data-a="bulk" data-id="${f.id}" aria-label="إضافة صور من المعرض">➕ صور</button>${f.builtin ? '' : `<button class="btn sec" data-a="renfolder" data-id="${f.id}">✏️</button>`}</div>
-  ${ds.length ? `<div class="grid">${ds.map(docCard).join('')}</div>` : '<p class="muted">المجلد فاضي.</p>'}
+  m.innerHTML = `<div class="row"><button class="btn sec" data-a="nav" data-v="home">← رجوع</button><h3 style="margin:0;flex:1">${esc(f.name)}</h3><button class="btn" data-a="bulk" data-id="${f.id}" aria-label="إضافة صور من المعرض">➕ صور</button>${ds.length && !view.sel ? `<button class="btn sec" data-a="selstart" data-id="${f.id}">☑️ تحديد</button>` : ''}${ds.length ? `<button class="btn sec" data-a="expfolder" data-id="${f.id}" aria-label="تصدير">📤</button>` : ''}${f.builtin ? '' : `<button class="btn sec" data-a="renfolder" data-id="${f.id}">✏️</button>`}</div>
+  ${view.sel ? `<div class="muted" style="margin:6px 0">اضغط على الأوراق لتحديدها (${view.sel.size} محددة)</div>` : ''}${ds.length ? `<div class="grid">${ds.map(view.sel ? selCard : docCard).join('')}</div>` : '<p class="muted">المجلد فاضي.</p>'}${view.sel ? `<div style="height:70px"></div><div style="position:fixed;left:0;right:0;bottom:62px;background:#fff;padding:8px;display:flex;gap:6px;z-index:9;box-shadow:0 -2px 8px #0003"><button class="btn" data-a="selmove" style="flex:2">📂 نقل (${view.sel.size})</button><button class="btn sec" data-a="selall">الكل</button><button class="btn sec" data-a="selcancel">إلغاء</button></div>` : ''}
   ${f.builtin ? '' : `<button class="btn red block" data-a="delfolder" data-id="${f.id}">حذف المجلد (الأوراق بترجع "غير مصنف")</button>`}`;
 }
 
@@ -364,13 +458,15 @@ async function openDoc(id) {
   <label>العنوان</label><input id="e1" value="${esc(d.title)}"><label>العميل</label><input id="e2" list="clients" value="${esc(d.client)}"><label>رقم القضية</label><input id="e3" value="${esc(d.caseNo)}">
   <label>المجلد ${d.auto && !d.manual ? '<span class="badge">اتصنف تلقائي</span>' : ''} (غيّره لو التصنيف غلط)</label><select id="e4">${fo(d.folder)}</select>${clientsList()}
   <label>النص المقروء ${d.ocrDone ? '' : '(لسه بيتقرا…)'} - تقدر تصححه</label><textarea id="e5">${esc(d.ocr)}</textarea>
-  <button class="btn block" id="e-save">حفظ التعديلات</button><button class="btn sec block" id="e-share">مشاركة PDF</button><button class="btn sec block" id="e-re">إعادة قراءة النص والتصنيف</button><button class="btn red block" id="e-del">حذف</button>`;
+  <button class="btn block" id="e-save">حفظ التعديلات</button><button class="btn block" id="e-mv">📂 نقل إلى مجلد</button><button class="btn sec block" id="e-share">مشاركة PDF</button><button class="btn sec block" id="e-exp">📤 تصدير الصورة الأصلية / حفظ</button><button class="btn sec block" id="e-re">إعادة قراءة النص والتصنيف</button><button class="btn red block" id="e-del">حذف</button>`;
   bx.querySelector('#e-save').onclick = async () => {
     d.title = bx.querySelector('#e1').value.trim() || d.title; d.client = bx.querySelector('#e2').value.trim(); d.caseNo = bx.querySelector('#e3').value.trim(); d.ocr = bx.querySelector('#e5').value;
     const f = bx.querySelector('#e4').value; if (f !== d.folder) { d.folder = f; d.manual = true; d.auto = false; }
     await saveRec('d', d); closeSheet(bx); render(); toast('اتحفظ');
   };
   bx.querySelector('#e-share').onclick = () => sharePDF([d], d.title);
+  bx.querySelector('#e-mv').onclick = () => movePicker([d.id], () => closeSheet(bx));
+  bx.querySelector('#e-exp').onclick = () => exportSheet([d], d.title);
   bx.querySelector('#e-re').onclick = async () => { d.ocrDone = false; d.ocrFail = 0; d.manual = false; await saveRec('d', d); closeSheet(bx); kickOCR(); toast('اتحطت في الدور'); render(); };
   bx.querySelector('#e-del').onclick = async () => { if (!confirm('تحذف الورقة نهائيًا؟')) return; for (const p of d.pages) await delBlob(p.bid); await delRec(d.id); S.docs = S.docs.filter(x => x !== d); closeSheet(bx); render(); toast('اتحذفت'); };
 }
@@ -529,7 +625,7 @@ async function changePin() {
 
 function vMore(m) {
   const notif = 'Notification' in window ? Notification.permission : 'unsupported';
-  m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
+  m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn sec block" data-a="resort">🔄 إعادة ترتيب الأوراق المحفوظة</button><button class="btn sec block" data-a="expall">📤 تصدير أوراق (صور أو PDF)</button><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
   <h3>النسخ الاحتياطي</h3><button class="btn sec block" data-a="backup">💾 نسخة احتياطية (مكتبي + محفظتي) ← Google Drive</button><button class="btn sec block" data-a="import">📥 استرجاع من نسخة احتياطية</button>
   <p class="muted">اضغط النسخة الاحتياطية واختار <b>Drive</b> من قايمة المشاركة (واختار حساب ahmedadel188166@gmail.com). الاسترجاع: اضغط 'استرجاع' واختار الملف من Drive. النسخة مشفرة بالرقم السري، وبتشمل بيانات محفظتي لو موجودة.</p>
   <h3>الأمان</h3><button class="btn sec block" data-a="lock">🔒 قفل التطبيق الآن</button><button class="btn sec block" data-a="pin">🔑 تغيير الرقم السري</button>
@@ -542,7 +638,7 @@ function vMore(m) {
 const A = {
   nav: d => { view = { n: d.v }; render(); window.scrollTo(0, 0); },
   folder: d => { view = { n: 'folder', id: d.id }; render(); },
-  bulk: pickBulk,
+  bulk: pickBulk, selstart: d => { view.sel = new Set(); render(); }, seltog: d => { view.sel.has(d.id) ? view.sel.delete(d.id) : view.sel.add(d.id); const y = window.scrollY; render(); window.scrollTo(0, y); }, selall: () => { S.docs.filter(x => x.folder === view.id).forEach(x => view.sel.add(x.id)); render(); }, selcancel: () => { view.sel = null; render(); }, selmove: () => movePicker([...view.sel], () => { view.sel = null; }), resort: resortSheet, expfolder: d => { const f = S.folders.find(x => x.id === d.id); exportSheet(S.docs.filter(x => x.folder === d.id), 'تصدير: ' + (f ? f.name : '')); }, expall: () => exportSheet(S.docs.slice(), 'تصدير أوراق'),
   cam: async () => { const r = await openCamera('doc'); if (r) saveShots(r); },
   newfolder: async () => { const n = prompt('اسم المجلد (مثلاً اسم العميل)'); if (!n || !n.trim()) return; const f = { id: uid('f_'), name: n.trim(), icon: '👤' }; S.folders.push(f); await saveRec('f', f); render(); },
   renfolder: async d => { const f = S.folders.find(x => x.id === d.id); const n = prompt('الاسم الجديد', f.name); if (!n || !n.trim()) return; f.name = n.trim(); await saveRec('f', f); render(); },
