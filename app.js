@@ -652,7 +652,23 @@ const A = {
 document.addEventListener('click', e => { const t = e.target.closest('[data-a]'); if (t && A[t.dataset.a]) { e.preventDefault(); A[t.dataset.a](t.dataset, t); } });
 
 /* ---------- boot ---------- */
+
+/* ---------- moved-to-new-address notice (old address only) ---------- */
+const NEWURL = 'https://maktabi-ahmed.github.io/';
+function moveNotice() {
+  const b = document.createElement('div'); b.id = 'mvbar';
+  b.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:50;background:#b45309;color:#fff;padding:10px 12px;text-align:center;font-weight:700;font-size:15px';
+  b.innerHTML = '📢 مكتبي انتقل لعنوان جديد. اضغط هنا لتعرف الخطوات';
+  b.onclick = () => {
+    const sh = sheet(`<h2>📢 مكتبي بقى له عنوان جديد</h2><p>العنوان الجديد (ده اللي هتثبته كتطبيق لوحده):</p><p dir="ltr" style="word-break:break-all"><b>${NEWURL}</b></p>
+    <a class="btn block" href="${NEWURL}" style="display:block;text-align:center;text-decoration:none">فتح العنوان الجديد</a>
+    <h3>نقل أوراقك (٣ خطوات)</h3><ol style="line-height:2"><li>هنا: افتح المزيد ← "نسخة احتياطية" وشاركها أو احفظها (Drive أو التنزيلات).</li><li>افتح العنوان الجديد واعمل رقم سري (أي رقم).</li><li>في الجديد: المزيد ← "استرجاع من نسخة احتياطية" واختار الملف واكتب الرقم السري بتاع القديم.</li></ol>
+    <p class="muted">النسخة القديمة هنا هتفضل شغالة ومحفوظة لحد ما تتأكد إن كل حاجة اتنقلت. ما تمسحش بيانات المتصفح قبل كده.</p><button class="btn sec block" data-a="close">إغلاق</button>`);
+  };
+  document.body.appendChild(b); const pad = document.createElement('style'); pad.textContent = '#app,#lock{padding-top:44px}'; document.head.appendChild(pad);
+}
 (async () => {
+  try { moveNotice(); } catch (e) { }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
   db = await openDB(); showLock();
 })();
