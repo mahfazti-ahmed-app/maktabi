@@ -107,7 +107,7 @@ async function showLock() {
         $('#err').textContent = 'الرقم السري غلط'; $('#go').disabled = false; $('#p1').value = '';
       }
     };
-    $('#go').onclick = go; $('#p1').onkeydown = e => e.key === 'Enter' && go();
+    $('#go').onclick = go; $('#p1').addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   }
 }
 async function enterApp() {
