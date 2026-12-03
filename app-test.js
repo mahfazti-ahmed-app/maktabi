@@ -291,6 +291,7 @@ async function bulkImport(files, fid) {
   }
   if (q('#bt')) { q('#bt').textContent = 'اتحفظ ' + ok + ' من ' + files.length + (bad ? ' • فشل ' + bad : '') + ' — الأوراق دلوقتي في المجلدات والتصنيف شغال'; q('#bx').disabled = false; }
   render();
+  try { const g = await dupScan(); if (g.length && q('#bt')) { const b = document.createElement('button'); b.className = 'btn sec block'; b.textContent = '🔍 لقيت ' + g.length + ' مجموعة أوراق مكررة، راجعها'; b.onclick = () => { closeSheet(b); clearInterval(tm); dupSheet(); }; q('#bx').before(b); } } catch (e) { console.warn('dup', e); }
 }
 function pickBulk(d) { const fid = d && d.id; const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = 'image/*'; i.onchange = () => { if (i.files && i.files.length) bulkImport(i.files, fid); }; i.click(); }
 
@@ -392,6 +393,51 @@ function movePicker(ids, after) {
   sh.querySelector('#mv-new').onclick = async () => { const n = prompt('اسم المجلد الجديد (مثلاً اسم العميل)'); if (!n || !n.trim()) return; const f = { id: uid('f_'), name: n.trim(), icon: '👤' }; S.folders.push(f); await saveRec('f', f); go(f.id); };
 }
 const selCard = d => `<button class="card doc" data-a="seltog" data-id="${d.id}" style="${view.sel.has(d.id) ? 'outline:3px solid #0f3d3e;background:#dff0ec' : ''}"><img src="${d.thumb}" alt=""><div>${view.sel.has(d.id) ? '✅' : '⬜'} ${esc(d.title)}<small>${esc(d.client || folderName(d.folder))}</small></div></button>`;
+
+/* ---------- duplicate finder (never deletes without asking) ---------- */
+async function docSha(d) {
+  if (d.sha) return d.sha; const p = d.pages[0]; const b = p && await getBlob(p.bid); if (!b) return '';
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', b)); let s = ''; for (let i = 0; i < 8; i++) s += h[i].toString(16).padStart(2, '0');
+  d.sha = s; try { await saveRec('d', d); } catch (e) { } return s;
+}
+const tokSet = t => new Set(norm(t || '').split(/\s+/).filter(w => w.length > 2));
+function jacc(a, b) { if (!a.size || !b.size) return 0; let i = 0; for (const x of a) if (b.has(x)) i++; return i / (a.size + b.size - i); }
+async function dupScan(onProg) {
+  const ds = S.docs.slice(); for (let i = 0; i < ds.length; i++) { if (onProg && i % 5 === 0) onProg(i, ds.length); await docSha(ds[i]); }
+  const par = ds.map((_, i) => i), find = i => par[i] === i ? i : (par[i] = find(par[i])), uni = (a, b) => { par[find(a)] = find(b); };
+  const kind = {}; const toks = ds.map(d => (d.ocr && d.ocr.length >= 60) ? tokSet(d.ocr) : null);
+  for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) {
+    const a = ds[i], b = ds[j]; let k = null;
+    if (a.sha && a.sha === b.sha) k = 'same';
+    else if (a.pages[0] && b.pages[0] && a.pages[0].hash && b.pages[0].hash && hamm(a.pages[0].hash, b.pages[0].hash) <= 4) k = 'similar';
+    else if (toks[i] && toks[j] && jacc(toks[i], toks[j]) >= .9) k = 'similar';
+    if (k) { uni(i, j); const r = find(i); kind[r] = kind[r] === 'similar' || k === 'similar' ? 'similar' : 'same'; }
+  }
+  const groups = {}; ds.forEach((d, i) => { (groups[find(i)] = groups[find(i)] || []).push(d); });
+  // recompute kind per final root: any non-same pair makes the group "similar"
+  return Object.values(groups).filter(g => g.length > 1).map(g => {
+    let same = true; for (let i = 0; i < g.length && same; i++) for (let j = i + 1; j < g.length; j++) if (!(g[i].sha && g[i].sha === g[j].sha)) { same = false; break; }
+    const keep = g.slice().sort((a, b) => ((b.manual ? 4 : 0) + (b.client || b.caseNo ? 2 : 0) + (b.ocrDone ? 1 : 0)) - ((a.manual ? 4 : 0) + (a.client || a.caseNo ? 2 : 0) + (a.ocrDone ? 1 : 0)) || a.ts - b.ts)[0];
+    return { docs: g.slice().sort((a, b) => a.ts - b.ts), same, keep: keep.id };
+  }).sort((a, b) => (b.same - a.same));
+}
+async function dupSheet() {
+  const sh = sheet('<h2>🔍 البحث عن أوراق مكررة</h2><p id="dp" class="muted">جاري الفحص…</p><div id="dg"></div>'); const q = i => sh.querySelector(i);
+  let groups; try { groups = await dupScan((i, n) => { q('#dp').textContent = 'جاري الفحص ' + i + ' من ' + n; }); } catch (e) { console.warn(e); q('#dp').textContent = '⚠️ تعذر الفحص: ' + ((e && e.message) || ''); sh.firstChild.insertAdjacentHTML('beforeend', '<button class="btn sec block" data-a="close">إغلاق</button>'); return; }
+  if (!groups.length) { q('#dp').textContent = '✅ مفيش أوراق مكررة.'; sh.firstChild.insertAdjacentHTML('beforeend', '<button class="btn sec block" data-a="close">إغلاق</button>'); return; }
+  q('#dp').innerHTML = `لقيت <b>${groups.length}</b> مجموعة. الأوراق الزيادة متعلّم عليها مسبقًا، وانت اللي بتقرر. <b>مفيش حاجة بتتمسح غير لما تضغط "حذف المحدد" وتأكد.</b>`;
+  q('#dg').innerHTML = groups.map((g, gi) => `<div class="card" style="margin:8px 0" data-g="${gi}"><div class="badge" style="display:inline-block;margin-bottom:6px">${g.same ? 'نفس الصورة بالظبط' : 'متشابهة'}</div><div style="display:flex;gap:8px;overflow-x:auto">${g.docs.map(d => `<label style="flex:0 0 120px;font-size:12px"><img src="${d.thumb}" style="width:120px;height:120px;object-fit:cover;border-radius:8px;display:block"><input type="checkbox" style="width:auto" value="${d.id}" ${d.id === g.keep ? '' : 'checked'}> ${d.id === g.keep ? 'هتفضل' : 'حذف'}<br>${esc(d.title)}<br><small class="muted">${esc(folderName(d.folder))}</small></label>`).join('')}</div></div>`).join('') +
+    '<button class="btn red block" id="dd">🗑️ حذف المحدد</button><button class="btn sec block" data-a="close">إغلاق (من غير حذف)</button>';
+  const upd = () => { const n = sh.querySelectorAll('#dg input:checked').length; q('#dd').textContent = '🗑️ حذف المحدد (' + n + ')'; q('#dd').disabled = !n; };
+  sh.querySelectorAll('#dg input').forEach(i => i.onchange = upd); upd();
+  q('#dd').onclick = async () => {
+    for (const c of sh.querySelectorAll('[data-g]')) { const all = c.querySelectorAll('input'), sel = c.querySelectorAll('input:checked'); if (all.length === sel.length) return toast('سيب نسخة واحدة على الأقل من كل مجموعة'); }
+    const ids = [...sh.querySelectorAll('#dg input:checked')].map(i => i.value); if (!ids.length) return;
+    if (!confirm('هتحذف ' + ids.length + ' ورقة نهائيًا. تأكيد؟')) return;
+    let n = 0; for (const id of ids) { const d = S.docs.find(x => x.id === id); if (!d) continue; for (const p of d.pages) await delBlob(p.bid); await delRec(d.id); S.docs = S.docs.filter(x => x !== d); n++; }
+    closeSheet(q('#dd')); render(); toast('اتحذفت ' + n + ' ورقة مكررة');
+  };
+}
 
 /* ---------- views ---------- */
 function render() {
@@ -647,7 +693,7 @@ async function changePin() {
 
 function vMore(m) {
   const notif = 'Notification' in window ? Notification.permission : 'unsupported';
-  m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn sec block" data-a="resort">🔄 إعادة ترتيب الأوراق المحفوظة</button><button class="btn sec block" data-a="expall">📤 تصدير أوراق (صور أو PDF)</button><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
+  m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn sec block" data-a="resort">🔄 إعادة ترتيب الأوراق المحفوظة</button><button class="btn sec block" data-a="dups">🔍 البحث عن أوراق مكررة</button><button class="btn sec block" data-a="expall">📤 تصدير أوراق (صور أو PDF)</button><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
   <h3>النسخ الاحتياطي</h3><button class="btn sec block" data-a="backup">💾 نسخة احتياطية (مكتبي + محفظتي) ← Google Drive</button><button class="btn sec block" data-a="import">📥 استرجاع من نسخة احتياطية</button>
   <p class="muted">اضغط النسخة الاحتياطية واختار <b>Drive</b> من قايمة المشاركة (واختار حساب ahmedadel188166@gmail.com). الاسترجاع: اضغط 'استرجاع' واختار الملف من Drive. النسخة مشفرة بالرقم السري، وبتشمل بيانات محفظتي لو موجودة.</p>
   <h3>الأمان</h3><button class="btn sec block" data-a="lock">🔒 قفل التطبيق الآن</button><button class="btn sec block" data-a="pin">🔑 تغيير الرقم السري</button>
@@ -660,7 +706,7 @@ function vMore(m) {
 const A = {
   nav: d => { view = { n: d.v }; render(); window.scrollTo(0, 0); },
   folder: d => { view = { n: 'folder', id: d.id }; render(); },
-  bulk: pickBulk, selstart: d => { view.sel = new Set(); render(); }, seltog: d => { view.sel.has(d.id) ? view.sel.delete(d.id) : view.sel.add(d.id); const y = window.scrollY; render(); window.scrollTo(0, y); }, selall: () => { S.docs.filter(x => x.folder === view.id).forEach(x => view.sel.add(x.id)); render(); }, selcancel: () => { view.sel = null; render(); }, selmove: () => movePicker([...view.sel], () => { view.sel = null; }), resort: resortSheet, expfolder: d => { const f = S.folders.find(x => x.id === d.id); exportSheet(S.docs.filter(x => x.folder === d.id), 'تصدير: ' + (f ? f.name : '')); }, expall: () => exportSheet(S.docs.slice(), 'تصدير أوراق'),
+  bulk: pickBulk, dups: dupSheet, selstart: d => { view.sel = new Set(); render(); }, seltog: d => { view.sel.has(d.id) ? view.sel.delete(d.id) : view.sel.add(d.id); const y = window.scrollY; render(); window.scrollTo(0, y); }, selall: () => { S.docs.filter(x => x.folder === view.id).forEach(x => view.sel.add(x.id)); render(); }, selcancel: () => { view.sel = null; render(); }, selmove: () => movePicker([...view.sel], () => { view.sel = null; }), resort: resortSheet, expfolder: d => { const f = S.folders.find(x => x.id === d.id); exportSheet(S.docs.filter(x => x.folder === d.id), 'تصدير: ' + (f ? f.name : '')); }, expall: () => exportSheet(S.docs.slice(), 'تصدير أوراق'),
   cam: async () => { const r = await openCamera('doc'); if (r) saveShots(r); },
   newfolder: async () => { const n = prompt('اسم المجلد (مثلاً اسم العميل)'); if (!n || !n.trim()) return; const f = { id: uid('f_'), name: n.trim(), icon: '👤' }; S.folders.push(f); await saveRec('f', f); render(); },
   renfolder: async d => { const f = S.folders.find(x => x.id === d.id); const n = prompt('الاسم الجديد', f.name); if (!n || !n.trim()) return; f.name = n.trim(); await saveRec('f', f); render(); },
