@@ -1,4 +1,4 @@
-const V='maktabi-v2';
+const V='maktabi-v3';
 const MAP={'icon-192.png':'6-icon-192.png','icon-512.png':'7-icon-512.png','ara.traineddata.gz':'10-ara.traineddata.gz','eng.traineddata.gz':'11-eng.traineddata.gz','tesseract-core-lstm.wasm.js':'12-tesseract-core-lstm.wasm.js','tesseract-core-simd-lstm.wasm.js':'13-tesseract-core-simd-lstm.wasm.js'};
 const SHELL=['./','index.html','app.js','style.css','manifest.webmanifest','6-icon-192.png','7-icon-512.png','tesseract.min.js'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));});
@@ -6,7 +6,9 @@ self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.a
 self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET'||new URL(e.request.url).origin!==location.origin)return;
   const u=new URL(e.request.url),nm=u.pathname.split('/').pop();let rq=e.request;if(MAP[nm]){u.pathname=u.pathname.slice(0,-nm.length)+MAP[nm];rq=new Request(u.href);}
-  e.respondWith(caches.match(rq,{ignoreSearch:true}).then(r=>r||fetch(rq).then(res=>{if(res.ok){const cp=res.clone();caches.open(V).then(c=>c.put(rq,cp));}return res;}).catch(()=>caches.match('index.html'))));
+  const net=()=>fetch(rq).then(res=>{if(res.ok){const cp=res.clone();caches.open(V).then(c=>c.put(rq,cp));}return res;});
+  if(MAP[nm])e.respondWith(caches.match(rq).then(r=>r||net()));
+  else e.respondWith(net().catch(()=>caches.match(rq,{ignoreSearch:true}).then(r=>r||caches.match('index.html'))));
 });
 function dueCheck(){
   return new Promise(res=>{const o=indexedDB.open('awraq');o.onerror=()=>res();o.onsuccess=()=>{const db=o.result;if(!db.objectStoreNames.contains('rem'))return res();const t=db.transaction('rem','readwrite');const s=t.objectStore('rem');s.getAll().onsuccess=async ev=>{for(const r of ev.target.result){if(!r.done&&r.fireAt<=Date.now()&&Date.now()-r.fireAt<2*864e5){await self.registration.showNotification('مكتبي - تذكير',{body:r.text,icon:'icon-192.png',tag:r.id,dir:'rtl',lang:'ar'});r.done=true;s.put(r);}}};t.oncomplete=()=>res();};});
