@@ -243,6 +243,40 @@ async function saveShots(res) {
 }
 const clientsList = () => '<datalist id="clients">' + [...new Set([...S.docs.map(d => d.client), ...S.sessions.map(s => s.client)].filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('') + '</datalist>';
 
+
+/* ---------- bulk import (user-picked photos) ---------- */
+async function bulkImport(files, fid) {
+  files = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic)$/i.test(f.name));
+  if (!files.length) return toast('مفيش صور في اللي اخترته');
+  const sh = sheet(`<h2>📥 استيراد ${files.length} صورة</h2><div id="bp" style="height:10px;background:#dde;border-radius:6px;overflow:hidden"><div id="bpf" style="height:100%;width:0;background:#0f3d3e"></div></div><p id="bt" class="muted">جاري الحفظ…</p><p id="bo" class="muted"></p><div id="be" class="muted" style="max-height:120px;overflow:auto;font-size:13px"></div><button class="btn block" id="bx" disabled>تم</button>`, 'full');
+  const q = x => sh.querySelector(x); q('#bx').onclick = () => { clearInterval(tm); closeSheet(q('#bx')); render(); };
+  const ids = new Set(); let ok = 0, bad = 0;
+  const tm = setInterval(() => { const left = S.docs.filter(d => ids.has(d.id) && !d.ocrDone && !d.ocrFail).length; const fail = S.docs.filter(d => ids.has(d.id) && d.ocrFail).length; if (q('#bo')) q('#bo').textContent = ok ? (left ? '🔎 القراءة والتصنيف: ' + (ok - left - fail) + ' من ' + ok : '✅ القراءة والتصنيف خلصوا' + (fail ? ' (' + fail + ' ما اتقرتش)' : '')) : ''; }, 700);
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]; let img = null, c = null, th = null;
+    try {
+      img = await loadImg(f);
+      const sc = Math.min(1, 1800 / Math.max(img.width, img.height));
+      c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * sc)); c.height = Math.max(1, Math.round(img.height * sc));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const blob = await toBlob(c); if (!blob) throw new Error('blob');
+      th = document.createElement('canvas'); const ts = 260 / Math.max(c.width, c.height); th.width = Math.max(1, Math.round(c.width * ts)); th.height = Math.max(1, Math.round(c.height * ts));
+      th.getContext('2d').drawImage(c, 0, 0, th.width, th.height);
+      const hash = dHash(c, c.width, c.height), thumb = th.toDataURL('image/jpeg', .6), w = c.width, h = c.height;
+      const id = uid('d'); await putBlob(id + '_0', await blob.arrayBuffer());
+      const when = f.lastModified ? new Date(f.lastModified) : new Date();
+      const doc = { id, ts: Date.now() + i, title: 'صورة ' + when.toLocaleDateString('ar-EG') + ' ' + when.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }), folder: fid || 'f_oth', card: false, client: '', caseNo: '', pages: [{ bid: id + '_0', w, h, hash }], thumb, ocr: '', ocrDone: false, auto: false, manual: !!fid };
+      S.docs.unshift(doc); await saveRec('d', doc); ids.add(id); ok++; kickOCR();
+    } catch (e) { bad++; console.warn('bulk', f.name, e); const li = document.createElement('div'); li.textContent = '⚠️ ما اتحفظتش: ' + f.name; q('#be') && q('#be').appendChild(li); }
+    finally { if (c) { c.width = c.height = 0; } if (th) { th.width = th.height = 0; } img = c = th = null; }
+    if (q('#bpf')) { q('#bpf').style.width = Math.round((i + 1) / files.length * 100) + '%'; q('#bt').textContent = 'اتحفظ ' + ok + ' من ' + files.length + (bad ? ' • فشل ' + bad : ''); }
+    await new Promise(r => setTimeout(r, 30));
+  }
+  if (q('#bt')) { q('#bt').textContent = 'اتحفظ ' + ok + ' من ' + files.length + (bad ? ' • فشل ' + bad : '') + ' — الأوراق دلوقتي في المجلدات والتصنيف شغال'; q('#bx').disabled = false; }
+  render();
+}
+function pickBulk(d) { const fid = d && d.id; const i = document.createElement('input'); i.type = 'file'; i.multiple = true; i.accept = 'image/*'; i.onchange = () => { if (i.files && i.files.length) bulkImport(i.files, fid); }; i.click(); }
+
 /* ---------- views ---------- */
 function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === (view.n === 'folder' ? 'home' : view.n)));
@@ -264,14 +298,14 @@ function vHome(m) {
   const order = [...S.folders.filter(f => f.builtin), ...S.folders.filter(f => !f.builtin)];
   m.innerHTML = `<div id="bb"></div>${upcomingBanner()}<div class="grid">${order.map(f => `<button class="card fold" data-a="folder" data-id="${f.id}"><span style="font-size:26px">${f.icon || '👤'}</span><b>${esc(f.name)}</b><small>${cnt(f.id)} ورقة</small></button>`).join('')}
   <button class="card fold" data-a="newfolder" style="background:#e1ecea"><span style="font-size:26px">➕</span><b>مجلد جديد</b><small>باسم عميل أو نوع</small></button></div>
-  <h3>آخر الأوراق</h3>${S.docs.length ? `<div class="grid">${S.docs.slice(0, 8).map(docCard).join('')}</div>` : '<p class="muted">لسه مفيش أوراق. اضغط 📷 لتصوير أول ورقة.</p>'}`;
+  <button class="btn sec block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><h3>آخر الأوراق</h3>${S.docs.length ? `<div class="grid">${S.docs.slice(0, 8).map(docCard).join('')}</div>` : '<p class="muted">لسه مفيش أوراق. اضغط 📷 لتصوير أول ورقة.</p>'}`;
   backupBanner();
 }
 const docCard = d => `<button class="card doc" data-a="doc" data-id="${d.id}"><img src="${d.thumb}" alt=""><div>${esc(d.title)}${d.auto ? ' <span class="badge">تلقائي</span>' : ''}<small>${esc(d.client || folderName(d.folder))}${d.caseNo ? ' • ' + esc(d.caseNo) : ''}</small></div></button>`;
 function vFolder(m) {
   const f = S.folders.find(x => x.id === view.id); if (!f) { view = { n: 'home' }; return render(); }
   const ds = S.docs.filter(d => d.folder === f.id);
-  m.innerHTML = `<div class="row"><button class="btn sec" data-a="nav" data-v="home">← رجوع</button><h3 style="margin:0;flex:1">${esc(f.name)}</h3>${f.builtin ? '' : `<button class="btn sec" data-a="renfolder" data-id="${f.id}">✏️</button>`}</div>
+  m.innerHTML = `<div class="row"><button class="btn sec" data-a="nav" data-v="home">← رجوع</button><h3 style="margin:0;flex:1">${esc(f.name)}</h3><button class="btn" data-a="bulk" data-id="${f.id}" aria-label="إضافة صور من المعرض">➕ صور</button>${f.builtin ? '' : `<button class="btn sec" data-a="renfolder" data-id="${f.id}">✏️</button>`}</div>
   ${ds.length ? `<div class="grid">${ds.map(docCard).join('')}</div>` : '<p class="muted">المجلد فاضي.</p>'}
   ${f.builtin ? '' : `<button class="btn red block" data-a="delfolder" data-id="${f.id}">حذف المجلد (الأوراق بترجع "غير مصنف")</button>`}`;
 }
@@ -495,7 +529,7 @@ async function changePin() {
 
 function vMore(m) {
   const notif = 'Notification' in window ? Notification.permission : 'unsupported';
-  m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
+  m.innerHTML = `<h3>أدوات</h3><button class="btn block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn block" data-a="bundle">📎 تجميع أوراق قضية في PDF</button><button class="btn sec block" data-a="deadline">⏳ حاسبة ميعاد الطعن</button>
   <h3>النسخ الاحتياطي</h3><button class="btn sec block" data-a="backup">💾 نسخة احتياطية (مكتبي + محفظتي) ← Google Drive</button><button class="btn sec block" data-a="import">📥 استرجاع من نسخة احتياطية</button>
   <p class="muted">اضغط النسخة الاحتياطية واختار <b>Drive</b> من قايمة المشاركة (واختار حساب ahmedadel188166@gmail.com). الاسترجاع: اضغط 'استرجاع' واختار الملف من Drive. النسخة مشفرة بالرقم السري، وبتشمل بيانات محفظتي لو موجودة.</p>
   <h3>الأمان</h3><button class="btn sec block" data-a="lock">🔒 قفل التطبيق الآن</button><button class="btn sec block" data-a="pin">🔑 تغيير الرقم السري</button>
@@ -508,6 +542,7 @@ function vMore(m) {
 const A = {
   nav: d => { view = { n: d.v }; render(); window.scrollTo(0, 0); },
   folder: d => { view = { n: 'folder', id: d.id }; render(); },
+  bulk: pickBulk,
   cam: async () => { const r = await openCamera('doc'); if (r) saveShots(r); },
   newfolder: async () => { const n = prompt('اسم المجلد (مثلاً اسم العميل)'); if (!n || !n.trim()) return; const f = { id: uid('f_'), name: n.trim(), icon: '👤' }; S.folders.push(f); await saveRec('f', f); render(); },
   renfolder: async d => { const f = S.folders.find(x => x.id === d.id); const n = prompt('الاسم الجديد', f.name); if (!n || !n.trim()) return; f.name = n.trim(); await saveRec('f', f); render(); },
