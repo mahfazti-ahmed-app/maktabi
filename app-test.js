@@ -1289,3 +1289,4 @@ function petView(p) {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
   db = await openDB(); showLock();
 })();
+(function () { const b = document.createElement('div'); b.textContent = '🧪 نسخة تجريبية: العرائض (المزيد ← العرائض والقوالب)'; b.style.cssText = 'position:fixed;bottom:64px;left:8px;right:8px;z-index:99999;background:#0b1a3a;color:#fff;font:600 12px sans-serif;text-align:center;padding:5px;border-radius:8px;opacity:.92;pointer-events:none;direction:rtl'; document.body.appendChild(b); })();
