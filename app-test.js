@@ -461,7 +461,10 @@ async function scanShot(shot, mode) {
     cropped = false;
     let qd = null;
     try { qd = scanDetect(img); } catch (e) { console.warn('scanDetect', e); }
-    if (qd) { const w2 = scanWarp(img, qd, 1800); if (w2) { c = w2; cropped = true; } }
+    if (qd) {
+      let area = 0; for (let i = 0; i < 4; i++) { const a2 = qd[i], b2 = qd[(i + 1) % 4]; area += a2[0] * b2[1] - b2[0] * a2[1]; }
+      if (Math.abs(area) / 2 < img.width * img.height * 0.93) { const w2 = scanWarp(img, qd, 1800); if (w2) { c = w2; cropped = true; } }
+    }
     if (!cropped) { c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').drawImage(img, 0, 0); }
     scanEnhance(c, mode === 'bw' ? 'bw' : 'color');
   }
