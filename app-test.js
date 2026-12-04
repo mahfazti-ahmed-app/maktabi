@@ -517,7 +517,7 @@ function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === (view.n === 'folder' ? 'home' : view.n)));
   $('#fab').style.display = ['home', 'folder'].includes(view.n) && !view.sel ? '' : 'none';
   const m = $('#main'); $('#ttl').textContent = 'مكتبي';
-  ({ home: vHome, folder: vFolder, search: vSearch, agenda: vAgenda, more: vMore }[view.n] || vHome)(m);
+  ({ home: vHome, all: vAll, folder: vFolder, search: vSearch, agenda: vAgenda, more: vMore }[view.n] || vHome)(m);
   ocrStatus();
 }
 function upcomingBanner() {
@@ -533,10 +533,18 @@ function vHome(m) {
   const order = [...S.folders.filter(f => f.builtin && !f.trash), ...S.folders.filter(f => !f.builtin), ...S.folders.filter(f => f.trash)];
   m.innerHTML = `<div id="bb"></div>${upcomingBanner()}<div class="grid">${order.map(f => `<button class="card fold" data-a="folder" data-id="${f.id}"><span style="font-size:26px">${f.icon || '👤'}</span><b>${esc(f.name)}</b><small>${cnt(f.id)} ورقة</small></button>`).join('')}
   <button class="card fold" data-a="newfolder" style="background:#e1ecea"><span style="font-size:26px">➕</span><b>مجلد جديد</b><small>اسم عميل + أسماء بديلة</small></button></div>${suggDocs().length ? `<button class="btn block" data-a="sugg" style="background:#b45309">💡 ${suggDocs().length} ورقة مقترحة لعملاء، راجعها</button>` : ''}
-  <button class="btn sec block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn sec block" data-a="resort">🔄 إعادة ترتيب الأوراق المحفوظة</button><h3>آخر الأوراق</h3>${S.docs.length ? `<div class="grid">${S.docs.slice(0, 8).map(docCard).join('')}</div>` : '<p class="muted">لسه مفيش أوراق. اضغط 📷 لتصوير أول ورقة.</p>'}`;
+  <button class="btn sec block" data-a="bulk">🖼️ استيراد صور من المعرض (اختار كذا صورة)</button><button class="btn sec block" data-a="resort">🔄 إعادة ترتيب الأوراق المحفوظة</button><div class="row" style="margin-top:10px"><h3 style="margin:0;flex:1">آخر الأوراق</h3><button class="btn sec" data-a="allview" data-flt="">📋 كل الأوراق وتحديد</button></div>${S.docs.length ? `<div class="grid">${S.docs.slice(0, 8).map(docCard).join('')}</div>` : '<p class="muted">لسه مفيش أوراق. اضغط 📷 لتصوير أول ورقة.</p>'}`;
   backupBanner();
 }
 const docCard = d => `<button class="card doc" data-a="doc" data-id="${d.id}"><img src="${d.thumb}" alt=""><div>${esc(d.title)}${d.auto ? ' <span class="badge">تلقائي</span>' : ''}<small>${isClientF(S.folders.find(x => x.id === d.folder)) && d.type && d.type !== 'f_oth' ? '🏷️ ' + esc(folderName(d.type)) : esc(d.client || folderName(d.folder))}${d.caseNo ? ' • ' + esc(d.caseNo) : ''}</small></div></button>`;
+function vAll(m) {
+  const flt = view.flt || ''; const lim = view.lim || 120;
+  const all = S.docs.filter(d => d.folder !== 'f_trash' && (!flt || d.folder === flt));
+  const ds = all.slice(0, lim);
+  m.innerHTML = `<div class="row"><button class="btn sec" data-a="nav" data-v="home">← رجوع</button><h3 style="margin:0;flex:1">كل الأوراق (${all.length})</h3>${all.length && !view.sel ? '<button class="btn sec" data-a="selstart">☑️ تحديد</button>' : ''}</div>
+  <div class="row" style="margin:6px 0"><button class="btn ${flt ? 'sec' : ''}" data-a="allview" data-flt="">الكل</button><button class="btn ${flt === 'f_oth' ? '' : 'sec'}" data-a="allview" data-flt="f_oth">غير مصنف</button></div>
+  ${view.sel ? `<div class="muted" style="margin:6px 0">اضغط على الأوراق لتحديدها (${view.sel.size} محددة)</div>` : ''}${ds.length ? `<div class="grid">${ds.map(view.sel ? selCard : docCard).join('')}</div>` : '<p class="muted">مفيش أوراق.</p>'}${all.length > lim ? '<button class="btn sec block" data-a="allmore">عرض أكتر</button>' : ''}${view.sel ? `<div style="height:70px"></div><div style="position:fixed;left:0;right:0;bottom:62px;background:#fff;padding:8px;display:flex;gap:6px;z-index:9;box-shadow:0 -2px 8px #0003"><button class="btn" data-a="selmove" style="flex:2">📂 نقل (${view.sel.size})</button><button class="btn sec" data-a="selhide" style="color:#b91c1c">🗑️ حذف</button><button class="btn sec" data-a="selall">الكل</button><button class="btn sec" data-a="selcancel">إلغاء</button></div>` : ''}`;
+}
 function vFolder(m) {
   const f = S.folders.find(x => x.id === view.id); if (!f) { view = { n: 'home' }; return render(); }
   const ds = S.docs.filter(d => d.folder === f.id);
@@ -779,7 +787,7 @@ function vMore(m) {
 const A = {
   nav: d => { view = { n: d.v }; render(); window.scrollTo(0, 0); },
   folder: d => { view = { n: 'folder', id: d.id }; render(); },
-  bulk: pickBulk, dups: dupSheet, selstart: d => { view.sel = new Set(); render(); }, seltog: d => { view.sel.has(d.id) ? view.sel.delete(d.id) : view.sel.add(d.id); const y = window.scrollY; render(); window.scrollTo(0, y); }, selall: () => { S.docs.filter(x => x.folder === view.id).forEach(x => view.sel.add(x.id)); render(); }, selcancel: () => { view.sel = null; render(); }, selmove: () => movePicker([...view.sel], () => { view.sel = null; }), resort: resortSheet, expfolder: d => { const f = S.folders.find(x => x.id === d.id); exportSheet(S.docs.filter(x => x.folder === d.id), 'تصدير: ' + (f ? f.name : '')); }, expall: () => exportSheet(S.docs.slice(), 'تصدير أوراق'),
+  bulk: pickBulk, dups: dupSheet, selstart: d => { view.sel = new Set(); render(); }, seltog: d => { view.sel.has(d.id) ? view.sel.delete(d.id) : view.sel.add(d.id); const y = window.scrollY; render(); window.scrollTo(0, y); }, selall: () => { (view.n === 'all' ? S.docs.filter(x => x.folder !== 'f_trash' && (!view.flt || x.folder === view.flt)).slice(0, view.lim || 120) : S.docs.filter(x => x.folder === view.id)).forEach(x => view.sel.add(x.id)); render(); }, allview: d => { view = { n: 'all', flt: d.flt || '', sel: view.sel || null, lim: 120 }; render(); }, allmore: () => { view.lim = (view.lim || 120) + 120; render(); }, selcancel: () => { view.sel = null; render(); }, selmove: () => movePicker([...view.sel], () => { view.sel = null; }), resort: resortSheet, expfolder: d => { const f = S.folders.find(x => x.id === d.id); exportSheet(S.docs.filter(x => x.folder === d.id), 'تصدير: ' + (f ? f.name : '')); }, expall: () => exportSheet(S.docs.slice(), 'تصدير أوراق'),
   cam: async () => { const r = await openCamera('doc'); if (r) saveShots(r); },
   selhide: async () => { const ids = [...(view.sel || [])]; if (!ids.length) return toast('اختار ورقة الأول'); view.sel = null;
     if (view.id === 'f_trash') { if (!confirm('هتحذف ' + ids.length + ' ورقة نهائيًا ومش هينفع ترجعها. تأكيد؟')) { render(); return; } await purgeDocs(ids.map(i => S.docs.find(d => d.id === i)).filter(Boolean)); render(); toast('اتحذفت نهائيًا'); }
