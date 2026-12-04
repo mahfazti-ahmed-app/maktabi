@@ -1214,7 +1214,19 @@ async function petShare(m, title, kind) {
     download(blob, fn); toast('اتنزل في التنزيلات');
   } catch (e) { console.warn('petShare', e); toast('تعذر تجهيز الملف'); }
 }
-async function petSeed() { if (!S.pt.some(x => x.m)) { const t = { id: uid('pt'), ts: Date.now(), name: 'طرد للغصب مع التسليم', m: PET_STARTER() }; S.pt.push(t); await saveRec('pt', t); } }
+const PET_START = [
+  { sk: 'gasb', name: 'طرد للغصب مع التسليم', m: () => PET_STARTER() },
+  { sk: 'indhar', name: 'إنذار على يد محضر', m: () => Object.assign(PET_M0(), { subject: 'انذار علي يد محضر', requester: 'كطلب الطالب\nوتحت مسئوليته\nوكيل الطالب', pl: [''], residing: 'والمقيم في:', dom: 'ومحله المختار', df: [{ n: '', a: '' }], allIn: 'والمقيم في:', attnLbl: 'مخاطباً معهم /', paras: ['بموجب إيصال أمانة ، تسلّم المنذر إليه مبلغاً وقدره ........ ( ........ جنيه مصري ) على سبيل الأمانة، وذلك لتوصيله وتسليمه إلى السيد / ........ إلا أن المنذر إليه قد أخلّ بالتزامه ولم يقم بتوصيل المبلغ أو رده حتى تاريخه رغم المطالبات الودية المتكررة، فإن امتناعه عن السداد أو الرد يُعد تبديداً لمبلغ الأمانة وإضراراً بحقوق الطالب.', 'بناء عليه', 'أنا المحضر سالف الذكر قد أنذرت المنذر إليه رسمياً بنص هذا الإنذار، ونبهت عليه بضرورة سداد وتأدية مبلغ الأمانة وقدره ........ ( ........ جنيه مصري ) إلى الطالب خلال مهلة أقصاها ........ يوم من تاريخ إعلان هذا الإنذار، وذلك في محله المختار أو عن طريق سداد المبلغ وإثبات ذلك رسمياً؛ وإلا سيضطر الطالب آسفاً لاتخاذ كافة الإجراءات القانونية والجزائية والمدنية قبله للمطالبة بحقه ومصاريف وأتعاب المحاماة، مع حفظ كافة الحقوق القانونية الأخرى للطالب.', 'ولأجل العلم ،،'], cards: [] }) }
+];
+async function petSeed() {
+  let rec = S.pset.find(x => x.id === 'ps_seed'), seen = rec ? rec.v : [], ch = false;
+  for (const s of PET_START) {
+    if (seen.includes(s.sk)) continue;
+    if (!S.pt.some(x => x.m && (x.sk === s.sk || x.name === s.name))) { const t = { id: uid('pt'), ts: Date.now(), name: s.name, sk: s.sk, m: s.m() }; S.pt.push(t); await saveRec('pt', t); }
+    seen = seen.concat(s.sk); ch = true;
+  }
+  if (ch) { rec = { id: 'ps_seed', v: seen }; await saveRec('ps', rec); S.pset = S.pset.filter(x => x.id !== 'ps_seed'); S.pset.push(rec); }
+}
 const petTpls = () => S.pt.filter(x => x.m), petDocs = () => S.pp.filter(x => x.m);
 async function petHome() {
   await petSeed();
