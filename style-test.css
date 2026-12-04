@@ -1,5 +1,5 @@
-[hidden]{display:none!important}
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+[hidden]{display:none!important}
 :root{--bg:#f5f3ee;--ink:#14282a;--navy:#0a3536;--teal:#0f7a74;--teal2:#0b5f5a;--gold:#c8a24b;--soft:#e6efed;--line:#e8e3d8;--mut:#6b7777}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;font-family:Cairo,system-ui,-apple-system,"Segoe UI",Roboto,Tahoma,sans-serif;background:var(--bg);color:var(--ink);font-size:16px;line-height:1.5}
